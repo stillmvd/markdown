@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { WorklogEntry, WorklogProject } from "../lib/worklog";
 import { entryKind, gitShow } from "../lib/worklog";
 import type { DiffFile, DiffLine } from "../lib/diff";
-import { hiddenBefore, highlightHunk, highlightLine, highlightLines, languageOf, parseCommit } from "../lib/diff";
+import { hiddenBefore, highlightHunk, highlightLine, highlightRows, isSfc, languageOf, parseCommit, sfcSections } from "../lib/diff";
 import { DIFF_THEMES, themeVars, type DiffTheme } from "../lib/diffThemes";
 import { commitNotes, placeNotes, type PlacedNote } from "../lib/changes";
 import { useNoteTips } from "./NoteTips";
@@ -83,7 +83,26 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
   if (!folded && !body) setBody("grow");
   const contentRef = useRef<Promise<string[]> | null>(null);
   const lang = useMemo(() => languageOf(file.path), [file.path]);
-  const hunkHtml = useMemo(() => file.hunks.map((hunk) => highlightHunk(hunk, lang)), [file, lang]);
+  const sfc = useMemo(() => isSfc(file.path), [file.path]);
+  const [sfcMap, setSfcMap] = useState<(string | null)[] | null>(null);
+
+  // Для vue-файлов заранее строим карту секций (<template>/<script>/<style>) по полному тексту,
+  // иначе ханки из середины <script> подсвечивались бы как xml и оставались серыми.
+  useEffect(() => {
+    if (!sfc || !body || sfcMap) return;
+    let alive = true;
+    contentRef.current ??= load().then((text) => text.split("\n"));
+    contentRef.current.then(
+      (lines) => alive && setSfcMap((prev) => prev ?? sfcSections(lines)),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [sfc, body, sfcMap, load]);
+
+  const lineLang = useMemo(() => (sfcMap ? (n: number) => sfcMap[n] ?? null : undefined), [sfcMap]);
+  const hunkHtml = useMemo(() => file.hunks.map((hunk) => highlightHunk(hunk, lang, lineLang)), [file, lang, lineLang]);
   const [dir, name] = splitPath(file.path);
   const inRange = (n?: number) => !!target && n !== undefined && n >= (target.from ?? 0) && n <= (target.to ?? target.from ?? 0);
 
@@ -99,8 +118,11 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
           new: start + i,
           text: text.replace(/\r$/, ""),
         }));
+        const map = sfc ? sfcSections(lines) : null;
+        if (map) setSfcMap((prev) => prev ?? map);
+        const ll = map ? (n: number) => map[n] ?? null : lineLang;
         setFailed(false);
-        setShown((prev) => ({ ...prev, [index]: { lines: rows, html: highlightLines(rows.map((r) => r.text), lang) } }));
+        setShown((prev) => ({ ...prev, [index]: { lines: rows, html: highlightRows(rows, lang, ll) } }));
       })
       .catch(() => {
         contentRef.current = null;
