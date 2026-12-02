@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DiffFile } from "../lib/diff";
 import { noteHtml, type PlacedNote } from "../lib/changes";
 import type { FileDecor } from "./JournalDiff";
@@ -29,10 +29,14 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
   const timer = useRef<number>(undefined);
   const openTimer = useRef<number>(undefined);
   const quiet = useRef(false);
+  const rects = useRef<{ mark: DOMRect; tip: { left: number; top: number; right: number; bottom: number } } | null>(null);
+  const moveRaf = useRef<number>(undefined);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   const current = placed.find((p) => p.note.id === hot) ?? null;
 
   const close = useCallback(() => {
     clearTimeout(timer.current);
+    clearTimeout(openTimer.current);
     setHot(null);
     setPinned(false);
     setCodeOpen(false);
@@ -59,16 +63,22 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
 
   useEffect(() => {
     if (!hot || pinned) return;
-    const near = (x: number, y: number) => {
-      const mark = listRef.current?.querySelector<HTMLElement>(`[data-ch-mark="${CSS.escape(hot)}"]`)?.getBoundingClientRect();
-      const tip = tipRef.current?.getBoundingClientRect();
-      if (!mark || !tip) return false;
+    rects.current = null;
+    // Координаты марки и тултипа кешируются (ставит placeTip) — на движение мыши
+    // только арифметика по числам, без querySelector/getBoundingClientRect на каждый pointermove.
+    const check = (x: number, y: number) => {
+      let r = rects.current;
+      if (!r) {
+        const mark = listRef.current?.querySelector<HTMLElement>(`[data-ch-mark="${CSS.escape(hot)}"]`)?.getBoundingClientRect();
+        const tip = tipRef.current?.getBoundingClientRect();
+        if (!mark || !tip) return;
+        r = rects.current = { mark, tip };
+      }
+      const { mark, tip } = r;
       const pad = 12;
-      return x >= Math.min(mark.left, tip.left) - pad && x <= Math.max(mark.right, tip.right) + pad
+      const inside = x >= Math.min(mark.left, tip.left) - pad && x <= Math.max(mark.right, tip.right) + pad
         && y >= Math.min(mark.top, tip.top) - pad && y <= Math.max(mark.bottom, tip.bottom) + pad;
-    };
-    const onMove = (e: PointerEvent) => {
-      if (near(e.clientX, e.clientY)) {
+      if (inside) {
         clearTimeout(timer.current);
         timer.current = undefined;
       } else if (timer.current === undefined) {
@@ -78,13 +88,29 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
         }, CLOSE_DELAY);
       }
     };
-    window.addEventListener("pointermove", onMove);
+    const onMove = (e: PointerEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      if (moveRaf.current !== undefined) return;
+      moveRaf.current = requestAnimationFrame(() => {
+        moveRaf.current = undefined;
+        const p = pointer.current;
+        if (p) check(p.x, p.y);
+      });
+    };
+    const onScroll = () => {
+      rects.current = null;
+    };
+    window.addEventListener("pointermove", onMove, { passive: true });
+    scrollRef.current?.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       window.removeEventListener("pointermove", onMove);
+      scrollRef.current?.removeEventListener("scroll", onScroll);
+      if (moveRaf.current !== undefined) cancelAnimationFrame(moveRaf.current);
+      moveRaf.current = undefined;
       clearTimeout(timer.current);
       timer.current = undefined;
     };
-  }, [hot, pinned, close, listRef]);
+  }, [hot, pinned, close, listRef, scrollRef]);
 
   useEffect(() => {
     if (hot && !current) close();
@@ -121,23 +147,29 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
     const mark = wrap.querySelector<HTMLElement>(`[data-ch-mark="${CSS.escape(hot)}"]`);
     const end = wrap.querySelector<HTMLElement>(`[data-ch-end="${CSS.escape(hot)}"]`)?.parentElement;
     if (!mark || !end) return;
+    // Все чтения геометрии — до всех записей стилей: без чередования read/write нет forced reflow.
     const w = wrap.getBoundingClientRect();
     const port = scroller.getBoundingClientRect();
     const m = mark.getBoundingClientRect();
     const startRow = (mark.parentElement ?? mark).getBoundingClientRect();
     const endRow = end.getBoundingClientRect();
+    const full = tip.scrollHeight;
+    const width = tip.offsetWidth;
     const below = port.bottom - endRow.bottom - 16;
     const above = startRow.top - port.top - 16;
-    tip.style.maxHeight = "420px";
-    const full = tip.offsetHeight;
     const down = full <= below || (full > above && below >= above);
-    tip.style.maxHeight = `${Math.max(160, Math.min(420, down ? below : above))}px`;
-    const h = tip.offsetHeight;
+    const maxH = Math.max(160, Math.min(420, down ? below : above));
+    const h = Math.min(full, maxH);
     const raw = down ? endRow.bottom + 8 : startRow.top - 8 - h;
     const top = Math.min(Math.max(raw, port.top + 8), port.bottom - 8 - h) - w.top;
-    const left = Math.min(Math.max(8, m.right - w.left - tip.offsetWidth), w.width - tip.offsetWidth - 8);
+    const left = Math.min(Math.max(8, m.right - w.left - width), w.width - width - 8);
+    tip.style.maxHeight = `${maxH}px`;
     tip.style.top = `${top}px`;
     tip.style.left = `${left}px`;
+    rects.current = {
+      mark: m,
+      tip: { left: w.left + left, top: w.top + top, right: w.left + left + width, bottom: w.top + top + h },
+    };
   }, [hot, listRef, scrollRef]);
 
   useLayoutEffect(placeTip, [placeTip, codeOpen, placed, files]);
@@ -194,6 +226,9 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
     };
   };
 
+  const tipPlain = useMemo(() => (current ? noteHtml(current.note.plain) : ""), [current]);
+  const tipCode = useMemo(() => (current && codeOpen ? noteHtml(current.note.code) : ""), [current, codeOpen]);
+
   const tip = current && files[current.file] ? (
     <div
       ref={tipRef}
@@ -210,8 +245,8 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
       </div>
       <div className="ch-tips">
         {current.stale && <div className="ch-stline">Код изменился после пояснения</div>}
-        <div className="ch-md" dangerouslySetInnerHTML={{ __html: noteHtml(current.note.plain) }} />
-        {codeOpen && <div className="ch-md ch-mdc" dangerouslySetInnerHTML={{ __html: noteHtml(current.note.code) }} />}
+        <div className="ch-md" dangerouslySetInnerHTML={{ __html: tipPlain }} />
+        {codeOpen && <div className="ch-md ch-mdc" dangerouslySetInnerHTML={{ __html: tipCode }} />}
       </div>
       <div className="ch-tipf">
         <button

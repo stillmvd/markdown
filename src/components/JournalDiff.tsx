@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { WorklogEntry, WorklogProject } from "../lib/worklog";
 import { entryKind, gitShow } from "../lib/worklog";
@@ -53,7 +53,7 @@ function Bar({ file }: { file: DiffFile }) {
   );
 }
 
-function Row({ line, html, flash, cls, extra }: { line: DiffLine; html: string; flash: boolean; cls?: string; extra?: ReactNode }) {
+const Row = memo(function Row({ line, html, flash, cls, extra }: { line: DiffLine; html: string; flash: boolean; cls?: string; extra?: ReactNode }) {
   return (
     <div
       className={`df-r ${line.kind === "+" ? "df-ad" : line.kind === "-" ? "df-dl" : ""} ${flash ? "df-flash" : ""} ${cls ?? ""}`}
@@ -66,7 +66,7 @@ function Row({ line, html, flash, cls, extra }: { line: DiffLine; html: string; 
       {extra}
     </div>
   );
-}
+});
 
 export function FileCard({ file, load, target, folded, onToggle, cardRef, decor }: {
   file: DiffFile;
