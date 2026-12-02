@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { DiffFile } from "./diff";
-import { highlightLines, languageOf } from "./diff";
+import { hiddenBefore, highlightLines, languageOf } from "./diff";
 
 export type DiffMode = "uncommitted" | "branch";
 
@@ -32,7 +32,13 @@ export interface NotesDoc {
   repo: string;
   branch: string;
   updated: string;
+  files: Record<string, FileSummary>;
   notes: Note[];
+}
+
+export interface FileSummary {
+  title: string;
+  summary: string;
 }
 
 export interface NotesFile {
@@ -51,7 +57,16 @@ export function parseNotes(text: string): NotesDoc | null {
       && typeof n.plain === "string" && typeof n.code === "string"
       && Array.isArray(n.anchor?.lines) && n.anchor.lines.length > 0
       && n.anchor.lines.every((l) => typeof l === "string") && n.anchor.lines.some((l) => l.trim()));
-    return { repo: String(raw.repo ?? ""), branch: String(raw.branch ?? ""), updated: String(raw.updated ?? ""), notes };
+    const files: Record<string, FileSummary> = {};
+    if (raw.files && typeof raw.files === "object" && !Array.isArray(raw.files)) {
+      for (const [path, value] of Object.entries(raw.files)) {
+        const title = typeof (value as FileSummary)?.title === "string" ? (value as FileSummary).title.trim() : "";
+        const summary = typeof (value as FileSummary)?.summary === "string" ? (value as FileSummary).summary.trim() : "";
+        if (!title || !summary) continue;
+        files[path.replace(/\\/g, "/").replace(/^\.?\//, "")] = { title, summary };
+      }
+    }
+    return { repo: String(raw.repo ?? ""), branch: String(raw.branch ?? ""), updated: String(raw.updated ?? ""), files, notes };
   } catch {
     return null;
   }
@@ -76,6 +91,8 @@ export interface PlacedNote {
   first: number;
   start: number;
   last: number;
+  from: number;
+  to: number;
   stale: boolean;
 }
 
@@ -94,8 +111,7 @@ function findInHunks(file: DiffFile, need: string[], hint: number) {
   return best;
 }
 
-function findInText(text: string, need: string[], hint: number) {
-  const lines = text.split(/\r?\n/);
+function findInText(lines: string[], need: string[], hint: number) {
   let best = -1;
   for (let i = 0; i + need.length <= lines.length; i++) {
     if (need.every((t, j) => same(lines[i + j], t)) && (best < 0 || Math.abs(i + 1 - hint) < Math.abs(best - hint))) best = i + 1;
@@ -103,20 +119,43 @@ function findInText(text: string, need: string[], hint: number) {
   return best;
 }
 
-function rowsAround(file: DiffFile, from: number, to: number) {
-  let best: { hunk: number; start: number; last: number; dist: number } | null = null;
+function visibleRow(file: DiffFile, newLine: number) {
   for (const [h, hunk] of file.hunks.entries()) {
     for (const [i, line] of hunk.lines.entries()) {
-      if (line.new === undefined) continue;
-      const dist = line.new < from ? from - line.new : line.new > to ? line.new - to : 0;
-      if (!best || dist < best.dist) best = { hunk: h, start: i, last: i, dist };
-      else if (dist === 0 && best.dist === 0 && best.hunk === h) best.last = i;
+      if (line.new === newLine) return { hunk: h, index: i };
     }
   }
-  return best;
+  return null;
+}
+
+function gapAt(file: DiffFile, from: number) {
+  for (let h = 0; h < file.hunks.length; h++) {
+    const gap = hiddenBefore(file, h);
+    if (gap.count > 0 && from >= gap.start && from < gap.start + gap.count) return h;
+  }
+  return null;
+}
+
+function hunkPlace(file: DiffFile, hunk: number, start: number, last: number, from: number, to: number, stale: boolean) {
+  const lines = file.hunks[hunk].lines;
+  let first = start;
+  while (first > 0 && lines[first - 1].kind === "-") first--;
+  return { hunk, first, start, last, from, to, stale };
 }
 
 export async function placeNotes(files: DiffFile[], notes: Note[], read: (path: string) => Promise<string>): Promise<PlacedNote[]> {
+  const cache = new Map<string, Promise<string[] | null>>();
+  const linesOf = (path: string) => {
+    let text = cache.get(path);
+    if (!text) {
+      text = read(path).then(
+        (value) => value.replace(/\r\n/g, "\n").split("\n"),
+        () => null,
+      );
+      cache.set(path, text);
+    }
+    return text;
+  };
   const placed: Omit<PlacedNote, "no">[] = [];
   for (const note of notes) {
     const f = files.findIndex((x) => x.path === note.file);
@@ -125,23 +164,42 @@ export async function placeNotes(files: DiffFile[], notes: Note[], read: (path: 
     const need = note.anchor.lines;
     const hint = Number.isInteger(note.anchor.line) && note.anchor.line > 0 ? note.anchor.line : 1;
     try {
-      let spot: { hunk: number; start: number; last: number } | null = findInHunks(file, need, hint);
-      let stale = false;
-      if (!spot) {
-        const at = await read(note.file).then((text) => findInText(text, need, hint), () => -1);
-        stale = at < 0;
-        spot = rowsAround(file, stale ? hint : at, stale ? hint : at + need.length - 1);
+      const text = await linesOf(note.file);
+      const at = text ? findInText(text, need, hint) : -1;
+      if (at > 0) {
+        const from = at;
+        const to = at + need.length - 1;
+        const row = visibleRow(file, from);
+        if (row) {
+          const end = visibleRow(file, to);
+          const last = end && end.hunk === row.hunk ? end.index : row.index;
+          placed.push({ note, file: f, ...hunkPlace(file, row.hunk, row.index, last, from, to, false) });
+          continue;
+        }
+        if (gapAt(file, from) !== null) {
+          placed.push({ note, file: f, hunk: -1, first: -1, start: -1, last: -1, from, to, stale: false });
+          continue;
+        }
+        continue;
       }
-      if (!spot) continue;
-      const lines = file.hunks[spot.hunk].lines;
-      let first = spot.start;
-      while (first > 0 && lines[first - 1].kind === "-") first--;
-      placed.push({ note, file: f, hunk: spot.hunk, first, start: spot.start, last: spot.last, stale });
+      const row = text ? visibleRow(file, hint) : null;
+      if (row) {
+        placed.push({ note, file: f, ...hunkPlace(file, row.hunk, row.index, row.index, hint, hint, true) });
+        continue;
+      }
+      if (!text) {
+        const spot = findInHunks(file, need, hint);
+        if (spot) {
+          const from = file.hunks[spot.hunk].lines[spot.start].new ?? hint;
+          const to = file.hunks[spot.hunk].lines[spot.last].new ?? from;
+          placed.push({ note, file: f, ...hunkPlace(file, spot.hunk, spot.start, spot.last, from, to, true) });
+        }
+      }
     } catch {
       continue;
     }
   }
-  placed.sort((a, b) => a.file - b.file || a.hunk - b.hunk || a.start - b.start);
+  placed.sort((a, b) => a.file - b.file || a.from - b.from || a.start - b.start);
   return placed.map((p, i) => ({ ...p, no: i + 1 }));
 }
 
@@ -150,13 +208,36 @@ const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "
 const inline = (text: string) =>
   escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
 
-const paragraphs = (text: string) =>
-  text
-    .split(/\n{2,}/)
-    .map((block) => block.trim())
-    .filter(Boolean)
-    .map((block) => `<p>${inline(block).replace(/\n/g, "<br>")}</p>`)
-    .join("");
+function richBlocks(text: string) {
+  const out: string[] = [];
+  let paragraph: string[] = [];
+  let list: string[] = [];
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    out.push(`<p>${paragraph.map(inline).join("<br>")}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!list.length) return;
+    out.push(`<ul>${list.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`);
+    list = [];
+  };
+  for (const line of text.split("\n")) {
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+    } else if (/^[-*]\s+/.test(line)) {
+      flushParagraph();
+      list.push(line.replace(/^[-*]\s+/, ""));
+    } else {
+      flushList();
+      paragraph.push(line);
+    }
+  }
+  flushParagraph();
+  flushList();
+  return out.join("");
+}
 
 export function noteHtml(markdown: string) {
   const text = markdown.replace(/\r\n/g, "\n");
@@ -164,9 +245,22 @@ export function noteHtml(markdown: string) {
   let out = "";
   let last = 0;
   for (const m of text.matchAll(fence)) {
-    out += paragraphs(text.slice(last, m.index));
+    out += richBlocks(text.slice(last, m.index));
     out += `<pre>${highlightLines(m[2].split("\n"), m[1] ? languageOf(`x.${m[1]}`) : null).join("\n")}</pre>`;
     last = m.index + m[0].length;
   }
-  return out + paragraphs(text.slice(last));
+  return out + richBlocks(text.slice(last));
+}
+
+export function summaryParts(markdown: string): { body: string; why: string | null; whyHtml: string | null } {
+  const text = markdown.replace(/\r\n/g, "\n");
+  const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
+  const index = blocks.findIndex((block) => /^(?:\*\*)?Зачем\?/.test(block));
+  if (index < 0) return { body: noteHtml(text), why: null, whyHtml: null };
+  const why = blocks[index].replace(/^(?:\*\*)?Зачем\?\*?\*?\s*/, "").trim();
+  return {
+    body: noteHtml(blocks.slice(0, index).join("\n\n")),
+    why: why || null,
+    whyHtml: why ? inline(why).replace(/\n/g, "<br>") : null,
+  };
 }

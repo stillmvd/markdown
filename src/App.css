@@ -1217,6 +1217,11 @@ body:not([data-kbd]) .doc-fold:focus-visible {
   color: color-mix(in srgb, var(--dt-fg) 58%, var(--dt-bg));
 }
 
+.df-name-sum {
+  text-decoration: underline dotted color-mix(in srgb, var(--accent) 72%, var(--dt-fg));
+  text-underline-offset: 3px;
+}
+
 .df-cell {
   background: color-mix(in srgb, var(--dt-fg) 16%, var(--dt-bg));
 }
@@ -1399,19 +1404,28 @@ body:not([data-kbd]) .doc-fold:focus-visible {
   background-image: linear-gradient(color-mix(in srgb, var(--dt-fg) 9%, transparent), color-mix(in srgb, var(--dt-fg) 9%, transparent));
 }
 
-.ch-mk {
-  @apply font-sans;
+.ch-mks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
   position: sticky;
   right: 12px;
   z-index: 1;
-  flex: none;
-  align-self: flex-start;
+  margin: -1px 12px -1px 8px;
+  max-width: min(520px, calc(100vw - 120px));
+}
+
+.ch-mk {
+  @apply font-sans;
+  flex: 0 1 auto;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   height: 22px;
   max-width: 300px;
-  margin: -1px 12px -1px 8px;
   padding: 0 10px 0 8px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--dt-fg) 16%, var(--dt-bg));
@@ -1421,10 +1435,6 @@ body:not([data-kbd]) .doc-fold:focus-visible {
   line-height: 22px;
   white-space: nowrap;
   transition: background-color 200ms cubic-bezier(0.2, 0, 0, 1), color 200ms cubic-bezier(0.2, 0, 0, 1);
-}
-
-.ch-mk + .ch-mk {
-  margin-left: 0;
 }
 
 .ch-mk b {
@@ -1558,6 +1568,19 @@ body:not([data-kbd]) .doc-fold:focus-visible {
   margin-top: 8px;
 }
 
+.ch-md ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.ch-md li {
+  margin-top: 3px;
+}
+
+.ch-md li::marker {
+  color: var(--accent);
+}
+
 .ch-md code,
 .ch-code {
   padding: 1px 6px;
@@ -1635,6 +1658,163 @@ body:not([data-kbd]) .doc-fold:focus-visible {
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ch-fs {
+  position: fixed;
+  z-index: 30;
+  width: min(510px, calc(100vw - 32px));
+  max-height: 430px;
+  padding: 20px 23px 18px;
+  overflow-y: auto;
+  border-radius: 20px;
+  background: var(--cosmic);
+  color: var(--fg);
+  box-shadow: var(--shadow-pop), inset 0 0 0 1px var(--line);
+  font-size: 14px;
+  line-height: 1.55;
+  animation: ch-fs-in 200ms cubic-bezier(0.2, 0, 0, 1) both;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 18%, transparent) transparent;
+}
+
+.ch-fs::-webkit-scrollbar {
+  width: 8px;
+}
+
+.ch-fs::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 20%, transparent);
+  background-clip: padding-box;
+}
+
+@keyframes ch-fs-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.ch-fs-kick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: color-mix(in oklab, var(--accent) 78%, var(--fg));
+  font-family: theme("fontFamily.mono");
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.ch-fs-kick i {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.ch-fs-title {
+  margin-top: 7px;
+  font-size: 22px;
+  font-weight: 300;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+
+.ch-fs-path {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  color: var(--dim);
+  font-family: theme("fontFamily.mono");
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.ch-fs-stat {
+  margin-left: 8px;
+  white-space: nowrap;
+}
+
+.ch-fs-rule {
+  height: 1px;
+  margin: 13px 0;
+  background: var(--line);
+}
+
+.ch-fs-md {
+  color: color-mix(in srgb, var(--fg) 92%, var(--dim));
+  font-size: 14px;
+  line-height: 1.62;
+}
+
+.ch-fs-md p,
+.ch-fs-why p {
+  margin: 0;
+}
+
+.ch-fs-md p + p {
+  margin-top: 8px;
+}
+
+.ch-fs-md ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+
+.ch-fs-md li {
+  margin-top: 3px;
+}
+
+.ch-fs-md li::marker {
+  color: var(--accent);
+}
+
+.ch-fs-md b,
+.ch-fs-md strong {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.ch-fs-md code,
+.ch-fs-why code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 20%, var(--raised));
+  color: color-mix(in srgb, var(--accent) 62%, var(--fg));
+  font-family: theme("fontFamily.mono");
+  font-size: 0.87em;
+  font-weight: 600;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.ch-fs-why {
+  margin-top: 13px;
+  padding-top: 11px;
+  box-shadow: inset 0 1px 0 var(--line);
+  color: color-mix(in srgb, var(--fg) 92%, var(--dim));
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.ch-fs-why > b {
+  margin-right: 5px;
+  color: color-mix(in oklab, var(--accent) 78%, var(--fg));
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ch-fs {
+    animation: none;
+  }
 }
 
 .task-key-icon {

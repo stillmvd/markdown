@@ -9,10 +9,8 @@ const SWITCH_DELAY = 350;
 const CLOSE_DELAY = 300;
 
 const lineSpan = (file: DiffFile, p: PlacedNote) => {
-  const lines = file.hunks[p.hunk].lines.slice(p.start, p.last + 1).map((l) => l.new).filter((n): n is number => n !== undefined);
   const name = file.path.slice(file.path.lastIndexOf("/") + 1);
-  if (!lines.length) return name;
-  const [a, b] = [lines[0], lines[lines.length - 1]];
+  const [a, b] = [p.from, p.to];
   return `${name}:${a === b ? a : `${a}–${b}`}`;
 };
 
@@ -146,13 +144,13 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
     if (!tip || !wrap || !scroller || !hot) return;
     const mark = wrap.querySelector<HTMLElement>(`[data-ch-mark="${CSS.escape(hot)}"]`);
     const end = wrap.querySelector<HTMLElement>(`[data-ch-end="${CSS.escape(hot)}"]`)?.parentElement;
-    if (!mark || !end) return;
+    if (!mark) return;
     // Все чтения геометрии — до всех записей стилей: без чередования read/write нет forced reflow.
     const w = wrap.getBoundingClientRect();
     const port = scroller.getBoundingClientRect();
     const m = mark.getBoundingClientRect();
     const startRow = (mark.parentElement ?? mark).getBoundingClientRect();
-    const endRow = end.getBoundingClientRect();
+    const endRow = end?.getBoundingClientRect() ?? startRow;
     const full = tip.scrollHeight;
     const width = tip.offsetWidth;
     const below = port.bottom - endRow.bottom - 16;
@@ -183,45 +181,62 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
   const decorFor = (fileIndex: number): FileDecor | undefined => {
     const mine = placed.filter((p) => p.file === fileIndex);
     if (!mine.length) return undefined;
+    const mark = (p: PlacedNote) => (
+      <button
+        key={p.note.id}
+        type="button"
+        data-ch-mark={p.note.id}
+        aria-expanded={hot === p.note.id}
+        aria-controls={hot === p.note.id ? "ch-tip" : undefined}
+        onMouseEnter={() => openNote(p.note.id)}
+        onMouseLeave={() => clearTimeout(openTimer.current)}
+        onFocus={() => {
+          if (!quiet.current) openNote(p.note.id, true);
+        }}
+        onClick={() => {
+          if (pinned && hot === p.note.id) close();
+          else {
+            clearTimeout(timer.current);
+            clearTimeout(openTimer.current);
+            if (hot !== p.note.id) setCodeOpen(false);
+            setHot(p.note.id);
+            setPinned(true);
+          }
+        }}
+        className={`ch-mk ${hot === p.note.id ? "is-hot" : ""}`}
+      >
+        <b>{p.no}</b>
+        <span>{p.note.title}</span>
+      </button>
+    );
+    const marks = (list: PlacedNote[], end: boolean) => {
+      if (!list.length && !end) return null;
+      return (
+        <>
+          {list.length > 0 && <span className="ch-mks">{list.map(mark)}</span>}
+          {end && hot && <span data-ch-end={hot} hidden />}
+        </>
+      );
+    };
     return {
-      rowClass: (h, i) => (current && current.file === fileIndex && current.hunk === h && i >= current.first && i <= current.last ? "ch-hot" : ""),
+      rowClass: (h, i) => {
+        if (!current || current.file !== fileIndex) return "";
+        if (current.hunk >= 0) return current.hunk === h && i >= current.first && i <= current.last ? "ch-hot" : "";
+        const n = files[fileIndex]?.hunks[h]?.lines[i]?.new;
+        return n !== undefined && n >= current.from && n <= current.to ? "ch-hot" : "";
+      },
       extra: (h, i) => {
-        const marks = mine.filter((p) => p.hunk === h && p.start === i);
-        const end = current && current.file === fileIndex && current.hunk === h && current.last === i;
-        if (!marks.length && !end) return null;
-        return (
-          <>
-            {marks.map((p) => (
-              <button
-                key={p.note.id}
-                type="button"
-                data-ch-mark={p.note.id}
-                aria-expanded={hot === p.note.id}
-                aria-controls={hot === p.note.id ? "ch-tip" : undefined}
-                onMouseEnter={() => openNote(p.note.id)}
-                onMouseLeave={() => clearTimeout(openTimer.current)}
-                onFocus={() => {
-                  if (!quiet.current) openNote(p.note.id, true);
-                }}
-                onClick={() => {
-                  if (pinned && hot === p.note.id) close();
-                  else {
-                    clearTimeout(timer.current);
-                    clearTimeout(openTimer.current);
-                    if (hot !== p.note.id) setCodeOpen(false);
-                    setHot(p.note.id);
-                    setPinned(true);
-                  }
-                }}
-                className={`ch-mk ${hot === p.note.id ? "is-hot" : ""}`}
-              >
-                <b>{p.no}</b>
-                <span>{p.note.title}</span>
-              </button>
-            ))}
-            {end && <span data-ch-end={current.note.id} hidden />}
-          </>
-        );
+        const at = mine.filter((p) => p.hunk === h && p.start === i);
+        const line = files[fileIndex]?.hunks[h]?.lines[i];
+        const end = current && current.file === fileIndex
+          && ((current.hunk === h && current.last === i) || (current.hunk < 0 && line?.new === current.to));
+        return marks(at, !!end);
+      },
+      lineClass: (line) => (current && current.file === fileIndex && current.hunk < 0 && line.new !== undefined && line.new >= current.from && line.new <= current.to ? "ch-hot" : ""),
+      lineExtra: (line) => {
+        const at = mine.filter((p) => p.hunk < 0 && line.new !== undefined && p.from === line.new);
+        const end = current && current.file === fileIndex && current.hunk < 0 && current.to === line.new;
+        return marks(at, !!end);
       },
     };
   };

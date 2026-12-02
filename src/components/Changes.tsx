@@ -4,7 +4,7 @@ import type { WorklogProject } from "../lib/worklog";
 import { parseCommit, type DiffFile } from "../lib/diff";
 import {
   changesUnwatch, changesWatch, gitCurrentBranch, gitWorktreeDiff, loadNotes, onChangesUpdated, placeNotes,
-  readRepoFile, taskOf, type DiffMode, type PlacedNote,
+  readRepoFile, taskOf, type DiffMode, type FileSummary, type PlacedNote,
 } from "../lib/changes";
 import { themeVars, useDiffTheme } from "../lib/diffThemes";
 import { plural } from "../lib/plural";
@@ -35,6 +35,7 @@ interface View {
   files: DiffFile[];
   branch: string;
   placed: PlacedNote[];
+  summaries: Record<string, FileSummary>;
 }
 
 function ProjectPicker({ projects, current, onPick }: { projects: WorklogProject[]; current: WorklogProject; onPick: (slug: string) => void }) {
@@ -148,7 +149,7 @@ export default function Changes({ projects, root, project, onProject, onSummary 
       const doc = (own.find((n) => n.task === task) ?? own.find((n) => n.doc?.branch === branch))?.doc ?? null;
       const placed = doc ? await placeNotes(files, doc.notes, (path) => readRepoFile(project.repo, path)) : [];
       if (my !== seq.current) return;
-      setView({ key: `${project.slug}|${mode}`, files, branch, placed });
+      setView({ key: `${project.slug}|${mode}`, files, branch, placed, summaries: doc?.files ?? {} });
       setError(null);
       onSummary({ slug: project.slug, branch, files: files.length, notes: placed.length });
     } catch (e) {
@@ -295,6 +296,7 @@ export default function Changes({ projects, root, project, onProject, onSummary 
                       cards.current[i] = el;
                     }}
                     decor={decorFor(i)}
+                    summary={shown.summaries[file.path]}
                   />
                 ))}
                 {tip}

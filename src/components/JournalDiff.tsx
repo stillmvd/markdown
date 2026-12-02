@@ -1,11 +1,12 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import type { WorklogEntry, WorklogProject } from "../lib/worklog";
 import { entryKind, gitShow } from "../lib/worklog";
 import type { DiffFile, DiffLine } from "../lib/diff";
 import { hiddenBefore, highlightHunk, highlightLine, highlightRows, isSfc, languageOf, parseCommit, sfcSections } from "../lib/diff";
 import { DIFF_THEMES, themeVars, type DiffTheme } from "../lib/diffThemes";
-import { commitNotes, placeNotes, type PlacedNote } from "../lib/changes";
+import { commitNotes, placeNotes, summaryParts, type FileSummary, type PlacedNote } from "../lib/changes";
 import { useNoteTips } from "./NoteTips";
 import { plural } from "../lib/plural";
 import { useMenu } from "../hooks/useMenu";
@@ -21,6 +22,8 @@ export interface DiffTarget {
 export interface FileDecor {
   rowClass?: (hunk: number, line: number) => string;
   extra?: (hunk: number, line: number) => ReactNode;
+  lineClass?: (line: DiffLine) => string;
+  lineExtra?: (line: DiffLine) => ReactNode;
 }
 
 const MINUS = "−";
@@ -68,7 +71,7 @@ const Row = memo(function Row({ line, html, flash, cls, extra }: { line: DiffLin
   );
 });
 
-export function FileCard({ file, load, target, folded, onToggle, cardRef, decor }: {
+export function FileCard({ file, load, target, folded, onToggle, cardRef, decor, summary }: {
   file: DiffFile;
   load: () => Promise<string>;
   target: DiffTarget | null;
@@ -76,15 +79,106 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
   onToggle: () => void;
   cardRef: (el: HTMLElement | null) => void;
   decor?: FileDecor;
+  summary?: FileSummary;
 }) {
   const [shown, setShown] = useState<Record<number, { lines: DiffLine[]; html: string[] }>>({});
   const [failed, setFailed] = useState(false);
   const [body, setBody] = useState<"idle" | "grow" | null>(folded ? null : "idle");
+  const [tipOpen, setTipOpen] = useState(false);
+  const headRef = useRef<HTMLButtonElement>(null);
+  const tipRef = useRef<HTMLDivElement>(null);
+  const openTimer = useRef<number>(undefined);
+  const closeTimer = useRef<number>(undefined);
   if (!folded && !body) setBody("grow");
   const contentRef = useRef<Promise<string[]> | null>(null);
   const lang = useMemo(() => languageOf(file.path), [file.path]);
   const sfc = useMemo(() => isSfc(file.path), [file.path]);
   const [sfcMap, setSfcMap] = useState<(string | null)[] | null>(null);
+  const parts = useMemo(() => (summary ? summaryParts(summary.summary) : null), [summary]);
+
+  const closeTip = useCallback(() => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+    openTimer.current = undefined;
+    closeTimer.current = undefined;
+    setTipOpen(false);
+  }, []);
+
+  const scheduleOpen = () => {
+    if (!parts) return;
+    clearTimeout(closeTimer.current);
+    if (tipOpen) return;
+    clearTimeout(openTimer.current);
+    openTimer.current = window.setTimeout(() => setTipOpen(true), 220);
+  };
+
+  const scheduleClose = () => {
+    clearTimeout(openTimer.current);
+    openTimer.current = undefined;
+    clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setTipOpen(false), 180);
+  };
+
+  useEffect(() => () => {
+    clearTimeout(openTimer.current);
+    clearTimeout(closeTimer.current);
+  }, []);
+
+  useEffect(() => {
+    if (folded || !summary) closeTip();
+  }, [folded, summary, closeTip]);
+
+  const placeTip = useCallback(() => {
+    const head = headRef.current;
+    const card = tipRef.current;
+    if (!head || !card) return;
+    const rect = head.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(510, vw - 32);
+    card.style.width = `${width}px`;
+    card.style.maxHeight = "none";
+    const full = card.scrollHeight;
+    const below = vh - rect.bottom - 16;
+    const above = rect.top - 16;
+    const down = full <= below || (full > above && below >= above);
+    const maxH = Math.max(160, Math.min(430, down ? below : above));
+    const h = Math.min(full, maxH);
+    const rawTop = down ? rect.bottom + 8 : rect.top - 8 - h;
+    const top = Math.min(Math.max(8, rawTop), vh - 8 - h);
+    const left = Math.min(Math.max(8, rect.left), vw - width - 8);
+    card.style.maxHeight = `${maxH}px`;
+    card.style.top = `${top}px`;
+    card.style.left = `${left}px`;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (tipOpen) placeTip();
+  }, [tipOpen, placeTip, parts]);
+
+  useEffect(() => {
+    if (!tipOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeTip();
+    };
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (tipRef.current?.contains(target) || headRef.current?.contains(target)) return;
+      closeTip();
+    };
+    const scroller = headRef.current?.closest(".welcome-sheet");
+    const onScroll = () => closeTip();
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("resize", placeTip);
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("resize", placeTip);
+      scroller?.removeEventListener("scroll", onScroll);
+    };
+  }, [tipOpen, closeTip, placeTip]);
 
   // Для vue-файлов заранее строим карту секций (<template>/<script>/<style>) по полному тексту,
   // иначе ханки из середины <script> подсвечивались бы как xml и оставались серыми.
@@ -131,14 +225,19 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
   };
 
   return (
+    <>
     <section ref={cardRef} className="df-card flex min-w-0 scroll-mt-2 flex-col rounded-[20px]">
       <div className="df-stick sticky top-0 z-[2]">
         <button
+          ref={headRef}
           type="button"
-          onClick={onToggle}
+          onClick={() => {
+            closeTip();
+            onToggle();
+          }}
           aria-expanded={!folded}
           data-shut={(folded && !body) || undefined}
-          title={file.path}
+          title={summary ? undefined : file.path}
           className={`df-fh flex min-h-11 w-full min-w-0 items-center gap-3 px-4 text-left
             focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent
             ${folded && !body ? "rounded-[19px]" : "rounded-t-[19px]"}`}
@@ -146,7 +245,13 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
           <Icon name="chevron" className={`df-muted -ml-1 h-3.5 w-3.5 shrink-0 transition-transform duration-200 ease-trail ${folded ? "" : "rotate-90"}`} />
           <span className="flex min-w-0 flex-1 font-mono text-[13px]">
             <span className="df-muted min-w-0 truncate">{dir}</span>
-            <b className="shrink-0 font-bold">{name}</b>
+            <b
+              className={`shrink-0 font-bold${summary ? " df-name-sum" : ""}`}
+              onPointerEnter={summary ? scheduleOpen : undefined}
+              onPointerLeave={summary ? scheduleClose : undefined}
+            >
+              {name}
+            </b>
           </span>
           <span className="df-muted shrink-0 whitespace-nowrap font-mono text-xs">{count(file)}</span>
           <Bar file={file} />
@@ -176,7 +281,16 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
               return (
                 <div key={i}>
                   {shown[i]
-                    ? shown[i].lines.map((line, k) => <Row key={`x${k}`} line={line} html={shown[i].html[k]} flash={false} />)
+                    ? shown[i].lines.map((line, k) => (
+                      <Row
+                        key={`x${k}`}
+                        line={line}
+                        html={shown[i].html[k]}
+                        flash={false}
+                        cls={decor?.lineClass?.(line)}
+                        extra={decor?.lineExtra?.(line)}
+                      />
+                    ))
                     : hidden > 0 && (
                       <div className="flex h-11 items-center pl-[60px] pr-4">
                         <button
@@ -210,6 +324,33 @@ export function FileCard({ file, load, target, folded, onToggle, cardRef, decor 
       </div>
       )}
     </section>
+    {tipOpen && parts && summary && createPortal(
+      <div
+        ref={tipRef}
+        className="ch-fs"
+        role="dialog"
+        aria-label={summary.title}
+        onPointerEnter={() => clearTimeout(closeTimer.current)}
+        onPointerLeave={scheduleClose}
+      >
+        <div className="ch-fs-kick"><i />Общее описание файла</div>
+        <div className="ch-fs-title">{summary.title}</div>
+        <div className="ch-fs-path">
+          {file.path}
+          <span className="ch-fs-stat">+{file.add} {MINUS}{file.del}</span>
+        </div>
+        <div className="ch-fs-rule" />
+        <div className="ch-fs-md" dangerouslySetInnerHTML={{ __html: parts.body }} />
+        {parts.whyHtml && (
+          <div className="ch-fs-why">
+            <b>Зачем?</b>
+            <span dangerouslySetInnerHTML={{ __html: parts.whyHtml }} />
+          </div>
+        )}
+      </div>,
+      document.body,
+    )}
+    </>
   );
 }
 
@@ -328,6 +469,7 @@ export default function JournalDiff({ project, taskId, entry, hash, target, them
   const [files, setFiles] = useState<DiffFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState<PlacedNote[]>([]);
+  const [summaries, setSummaries] = useState<Record<string, FileSummary>>({});
   const cards = useRef<(HTMLElement | null)[]>([]);
   const listRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -358,13 +500,17 @@ export default function JournalDiff({ project, taskId, entry, hash, target, them
     setFiles(null);
     setError(null);
     setPlaced([]);
+    setSummaries({});
     gitShow(project.repo, hash).then(
       (raw) => {
         if (!alive) return;
         const parsed = parseCommit(raw);
         setFiles(parsed);
         commitNotes(project.slug, taskId, hash)
-          .then((doc) => (doc ? placeNotes(parsed, doc.notes, (path) => invoke<string>("git_file", { repo: project.repo, hash, path })) : []))
+          .then((doc) => {
+            if (alive) setSummaries(doc?.files ?? {});
+            return doc ? placeNotes(parsed, doc.notes, (path) => invoke<string>("git_file", { repo: project.repo, hash, path })) : [];
+          })
           .then((list) => alive && setPlaced(list), () => {});
       },
       (e) => alive && setError(String(e)),
@@ -426,6 +572,7 @@ export default function JournalDiff({ project, taskId, entry, hash, target, them
                     cards.current[i] = el;
                   }}
                   decor={decorFor(i)}
+                  summary={summaries[file.path]}
                 />
               ))}
               {tip}
