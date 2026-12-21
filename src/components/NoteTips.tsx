@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { DiffFile } from "../lib/diff";
-import { noteHtml, type PlacedNote } from "../lib/changes";
+import { summaryParts, type PlacedNote } from "../lib/changes";
 import type { FileDecor } from "./JournalDiff";
 import Icon from "./Icon";
 
@@ -241,8 +241,8 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
     };
   };
 
-  const tipPlain = useMemo(() => (current ? noteHtml(current.note.plain) : ""), [current]);
-  const tipCode = useMemo(() => (current && codeOpen ? noteHtml(current.note.code) : ""), [current, codeOpen]);
+  const tipPlain = useMemo(() => (current ? summaryParts(current.note.plain) : null), [current]);
+  const tipCode = useMemo(() => (current && codeOpen ? summaryParts(current.note.code) : null), [current, codeOpen]);
 
   const tip = current && files[current.file] ? (
     <div
@@ -260,8 +260,24 @@ export function useNoteTips({ placed, files, listRef, scrollRef }: {
       </div>
       <div className="ch-tips">
         {current.stale && <div className="ch-stline">Код изменился после пояснения</div>}
-        <div className="ch-md" dangerouslySetInnerHTML={{ __html: tipPlain }} />
-        {codeOpen && <div className="ch-md ch-mdc" dangerouslySetInnerHTML={{ __html: tipCode }} />}
+        {tipPlain?.body && <div className="ch-md" dangerouslySetInnerHTML={{ __html: tipPlain.body }} />}
+        {tipPlain?.whyHtml && (
+          <div className="ch-why">
+            <b>Зачем?</b>
+            <span dangerouslySetInnerHTML={{ __html: tipPlain.whyHtml }} />
+          </div>
+        )}
+        {codeOpen && tipCode && (
+          <div className="ch-mdc">
+            {tipCode.body && <div className="ch-md" dangerouslySetInnerHTML={{ __html: tipCode.body }} />}
+            {tipCode.whyHtml && (
+              <div className="ch-why">
+                <b>Зачем?</b>
+                <span dangerouslySetInnerHTML={{ __html: tipCode.whyHtml }} />
+              </div>
+            )}
+          </div>
+        )}
       </div>
       <div className="ch-tipf">
         <button

@@ -205,22 +205,31 @@ export async function placeNotes(files: DiffFile[], notes: Note[], read: (path: 
 
 const escapeHtml = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const inline = (text: string) =>
-  escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+const inline = (text: string) => {
+  const codes: string[] = [];
+  return escapeHtml(text)
+    .replace(/`([^`]+)`/g, (_, code) => `\uE000${codes.push(`<code>${code}</code>`) - 1}\uE001`)
+    .replace(/==(?![=\s])((?:[^=\n]|=(?!=))*?[^=\s])==/g, "<mark>$1</mark>")
+    .replace(/\*\*(?![*\s])((?:[^*\n]|\*(?!\*))*?[^*\s])\*\*/g, "<b>$1</b>")
+    .replace(/(?<!\*)\*(?![*\s])([^*\n]*?[^*\s])\*(?!\*)/g, "<em>$1</em>")
+    .replace(/\uE000(\d+)\uE001/g, (m, i) => codes[Number(i)] ?? m);
+};
 
 function richBlocks(text: string) {
   const out: string[] = [];
   let paragraph: string[] = [];
   let list: string[] = [];
+  let listTag: "ul" | "ol" | null = null;
   const flushParagraph = () => {
     if (!paragraph.length) return;
     out.push(`<p>${paragraph.map(inline).join("<br>")}</p>`);
     paragraph = [];
   };
   const flushList = () => {
-    if (!list.length) return;
-    out.push(`<ul>${list.map((item) => `<li>${inline(item)}</li>`).join("")}</ul>`);
+    if (!list.length || !listTag) return;
+    out.push(`<${listTag}>${list.map((item) => `<li>${inline(item)}</li>`).join("")}</${listTag}>`);
     list = [];
+    listTag = null;
   };
   for (const line of text.split("\n")) {
     if (!line.trim()) {
@@ -228,7 +237,14 @@ function richBlocks(text: string) {
       flushList();
     } else if (/^[-*]\s+/.test(line)) {
       flushParagraph();
+      if (listTag !== "ul") flushList();
+      listTag = "ul";
       list.push(line.replace(/^[-*]\s+/, ""));
+    } else if (/^\d+\.\s+/.test(line)) {
+      flushParagraph();
+      if (listTag !== "ol") flushList();
+      listTag = "ol";
+      list.push(line.replace(/^\d+\.\s+/, ""));
     } else {
       flushList();
       paragraph.push(line);
@@ -252,15 +268,53 @@ export function noteHtml(markdown: string) {
   return out + richBlocks(text.slice(last));
 }
 
+const WHY_START = /^(?:\*\*)?Зачем\?(?:\*\*)?(?:\s|$)/;
+const WHY_PREFIX = /^(?:\*\*)?Зачем\?(?:\*\*)?\s*/;
+
 export function summaryParts(markdown: string): { body: string; why: string | null; whyHtml: string | null } {
   const text = markdown.replace(/\r\n/g, "\n");
-  const blocks = text.split(/\n{2,}/).map((block) => block.trim()).filter(Boolean);
-  const index = blocks.findIndex((block) => /^(?:\*\*)?Зачем\?/.test(block));
-  if (index < 0) return { body: noteHtml(text), why: null, whyHtml: null };
-  const why = blocks[index].replace(/^(?:\*\*)?Зачем\?\*?\*?\s*/, "").trim();
+  if (!text.includes("Зачем?")) return { body: noteHtml(text), why: null, whyHtml: null };
+  const lines = text.split("\n");
+  const bodyLines: string[] = [];
+  let whyLines: string[] | null = null;
+  let inFence = false;
+  let collectingWhy = false;
+  for (const line of lines) {
+    if (inFence) {
+      bodyLines.push(line);
+      if (/^```[ \t]*$/.test(line)) inFence = false;
+      continue;
+    }
+    if (/^```\w*[ \t]*$/.test(line)) {
+      collectingWhy = false;
+      inFence = true;
+      bodyLines.push(line);
+      continue;
+    }
+    const trimmed = line.trim();
+    if (collectingWhy) {
+      if (!trimmed || /^[-*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
+        collectingWhy = false;
+        bodyLines.push(line);
+      } else {
+        whyLines!.push(trimmed);
+      }
+      continue;
+    }
+    if (!whyLines && WHY_START.test(trimmed)) {
+      whyLines = [trimmed];
+      collectingWhy = true;
+      continue;
+    }
+    bodyLines.push(line);
+  }
+  if (!whyLines) return { body: noteHtml(text), why: null, whyHtml: null };
+  const why = whyLines.join("\n").replace(WHY_PREFIX, "").trim();
+  if (!why) return { body: noteHtml(text), why: null, whyHtml: null };
+  const bodyText = bodyLines.join("\n").trim();
   return {
-    body: noteHtml(blocks.slice(0, index).join("\n\n")),
-    why: why || null,
-    whyHtml: why ? inline(why).replace(/\n/g, "<br>") : null,
+    body: bodyText ? noteHtml(bodyText) : "",
+    why,
+    whyHtml: inline(why).replace(/\n/g, "<br>"),
   };
 }
